@@ -224,6 +224,21 @@ class ChatGPTConverterGUI:
                 lines = content.split('\n')
                 i = 0
                 
+                # Define the add_namespace function once at the top level
+                def add_namespace(element, namespace):
+                    new_elem = etree.Element(
+                        f'{{{namespace}}}{etree.QName(element).localname}',
+                        nsmap={'m': namespace}
+                    )
+                    new_elem.text = element.text
+                    new_elem.tail = element.tail
+                    for key, value in element.attrib.items():
+                        new_elem.set(key, value)
+                    for child in element:
+                        new_child = add_namespace(child, namespace)
+                        new_elem.append(new_child)
+                    return new_elem
+                
                 while i < len(lines):
                     line = lines[i]
                     
@@ -237,10 +252,107 @@ class ChatGPTConverterGUI:
                         level = len(header_match.group(1))
                         header_text = header_match.group(2)
                         
-                        # Process math in header text first
-                        # Remove inline math and replace with plain text version
-                        header_text = re.sub(r'\\\((.*?)\\\)', r'\1', header_text)  # \(...\) -> content
-                        header_text = re.sub(r'\$(.*?)\$', r'\1', header_text)      # $...$ -> content
+                        # Convert common LaTeX to Unicode for headers
+                        def latex_to_unicode(text):
+                            # First, handle \left and \right commands (remove them but keep the delimiter)
+                            text = re.sub(r'\\left\\?\{', '{', text)
+                            text = re.sub(r'\\right\\?\}', '}', text)
+                            text = re.sub(r'\\left\[', '[', text)
+                            text = re.sub(r'\\right\]', ']', text)
+                            text = re.sub(r'\\left\\?\(', '(', text)
+                            text = re.sub(r'\\right\\?\)', ')', text)
+                            text = re.sub(r'\\left\\b', '', text)  # \left without delimiter
+                            text = re.sub(r'\\right\\b', '', text)  # \right without delimiter
+                            
+                            # Common LaTeX commands to Unicode
+                            replacements = {
+                                r'\\mathbb\{R\}': 'ℝ',
+                                r'\\mathbb\{C\}': 'ℂ',
+                                r'\\mathbb\{Z\}': 'ℤ',
+                                r'\\mathbb\{Q\}': 'ℚ',
+                                r'\\mathbb\{N\}': 'ℕ',
+                                r'\\mathbb\{P\}': 'ℙ',
+                                r'\\times': '×',
+                                r'\\cdot': '·',
+                                r'\\alpha': 'α',
+                                r'\\beta': 'β',
+                                r'\\gamma': 'γ',
+                                r'\\delta': 'δ',
+                                r'\\epsilon': 'ε',
+                                r'\\varepsilon': 'ε',
+                                r'\\theta': 'θ',
+                                r'\\lambda': 'λ',
+                                r'\\mu': 'μ',
+                                r'\\pi': 'π',
+                                r'\\sigma': 'σ',
+                                r'\\tau': 'τ',
+                                r'\\phi': 'φ',
+                                r'\\varphi': 'φ',
+                                r'\\infty': '∞',
+                                r'\\leq': '≤',
+                                r'\\geq': '≥',
+                                r'\\neq': '≠',
+                                r'\\approx': '≈',
+                                r'\\subset': '⊂',
+                                r'\\supset': '⊃',
+                                r'\\in': '∈',
+                                r'\\forall': '∀',
+                                r'\\exists': '∃',
+                                r'\\wedge': '∧',
+                                r'\\vee': '∨',
+                                r'\\neg': '¬',
+                                r'\\emptyset': '∅',
+                                r'\\rightarrow': '→',
+                                r'\\leftarrow': '←',
+                                r'\\Rightarrow': '⇒',
+                                r'\\Leftarrow': '⇐',
+                            }
+                            
+                            # Apply replacements
+                            for latex, unicode_char in replacements.items():
+                                text = re.sub(latex, unicode_char, text)
+                            
+                            # Handle superscripts (simple cases)
+                            superscript_map = {
+                                '0': '⁰', '1': '¹', '2': '²', '3': '³', '4': '⁴',
+                                '5': '⁵', '6': '⁶', '7': '⁷', '8': '⁸', '9': '⁹',
+                                'n': 'ⁿ', '+': '⁺', '-': '⁻', '=': '⁼'
+                            }
+                            
+                            def replace_superscript(match):
+                                sup_text = match.group(1)
+                                return ''.join(superscript_map.get(c, c) for c in sup_text)
+                            
+                            text = re.sub(r'\^(\d+|[n+\-=])', replace_superscript, text)
+                            text = re.sub(r'\^\{(\d+)\}', replace_superscript, text)
+                            
+                            # Handle subscripts (simple cases)
+                            subscript_map = {
+                                '0': '₀', '1': '₁', '2': '₂', '3': '₃', '4': '₄',
+                                '5': '₅', '6': '₆', '7': '₇', '8': '₈', '9': '₉',
+                                'n': 'ₙ', 'i': 'ᵢ', 'j': 'ⱼ', 'k': 'ₖ'
+                            }
+                            
+                            def replace_subscript(match):
+                                sub_text = match.group(1)
+                                return ''.join(subscript_map.get(c, c) for c in sub_text)
+                            
+                            text = re.sub(r'_(\d+|[nijk])', replace_subscript, text)
+                            text = re.sub(r'_\{(\d+|[nijk])\}', replace_subscript, text)
+                            
+                            # Remove remaining backslashes but preserve braces that are actual braces
+                            text = text.replace('\\', '')
+                            
+                            return text
+                        
+                        # Process math in header text
+                        # Extract and convert inline math
+                        def convert_inline_math(match):
+                            math_content = match.group(1)
+                            return latex_to_unicode(math_content)
+                        
+                        header_text = re.sub(r'\\\((.*?)\\\)', convert_inline_math, header_text)
+                        header_text = re.sub(r'\$(.*?)\$', convert_inline_math, header_text)
                         
                         # Remove markdown bold from header text
                         header_text = re.sub(r'\*\*(.+?)\*\*', r'\1', header_text)
@@ -286,30 +398,19 @@ class ChatGPTConverterGUI:
                                 
                                 # Add namespace
                                 math_ns = 'http://schemas.openxmlformats.org/officeDocument/2006/math'
-                                
-                                def add_namespace(element, namespace):
-                                    new_elem = etree.Element(
-                                        f'{{{namespace}}}{etree.QName(element).localname}',
-                                        nsmap={'m': namespace}
-                                    )
-                                    new_elem.text = element.text
-                                    new_elem.tail = element.tail
-                                    for key, value in element.attrib.items():
-                                        new_elem.set(key, value)
-                                    for child in element:
-                                        new_child = add_namespace(child, namespace)
-                                        new_elem.append(new_child)
-                                    return new_elem
-                                
                                 namespaced_omml = add_namespace(omml_root, math_ns)
                                 omml_str = etree.tostring(namespaced_omml, encoding='unicode')
                                 
-                                from docx.oxml import parse_xml
                                 omml_element = parse_xml(omml_str)
-                                p._p.append(omml_element)
+                                
+                                # Create a proper run for the math element
+                                run = p.add_run()
+                                run._r.append(omml_element)
                                 
                             except Exception as e:
                                 self.log(f"Display math error: {e}")
+                                import traceback
+                                traceback.print_exc()
                                 p.add_run(math_content)
                         
                         i += 1
@@ -328,7 +429,7 @@ class ChatGPTConverterGUI:
                         if part.startswith('$$') and part.endswith('$$'):
                             clean = part[2:-2]
                             is_math = True
-                        elif part.startswith('$') and part.endswith('$'):
+                        elif part.startswith('$') and part.endswith('$') and len(part) > 1:
                             clean = part[1:-1]
                             is_math = True
                         elif part.startswith('\\(') and part.endswith('\\)'):
@@ -351,16 +452,19 @@ class ChatGPTConverterGUI:
                                 
                                 # Add namespace
                                 math_ns = 'http://schemas.openxmlformats.org/officeDocument/2006/math'
-                                
                                 namespaced_omml = add_namespace(omml_root, math_ns)
                                 omml_str = etree.tostring(namespaced_omml, encoding='unicode')
                                 
-                                from docx.oxml import parse_xml
                                 omml_element = parse_xml(omml_str)
-                                p._p.append(omml_element)
+                                
+                                # Create a proper run for the math element
+                                run = p.add_run()
+                                run._r.append(omml_element)
                                 
                             except Exception as e:
                                 self.log(f"Inline math error: {e}")
+                                import traceback
+                                traceback.print_exc()
                                 p.add_run(clean)
                         else:
                             # Regular text - process markdown formatting
