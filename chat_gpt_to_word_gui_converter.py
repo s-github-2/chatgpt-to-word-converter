@@ -1,12 +1,38 @@
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 import threading
-import requests, json, re, os
+import requests, json, re, os, sys, subprocess
 from bs4 import BeautifulSoup
 from docx import Document
 from lxml import etree
 import latex2mathml.converter
 from docx.oxml import parse_xml
+
+REQUIRED_PACKAGES = ["requests", "beautifulsoup4", "python-docx", "latex2mathml", "lxml"]
+
+def check_and_install_packages():
+    """Checks for missing packages and installs them."""
+    import importlib.util
+    missing = []
+    # Map import names to pip package names
+    pkg_map = {"bs4": "beautifulsoup4", "docx": "python-docx"}
+    
+    for pkg in REQUIRED_PACKAGES:
+        # Normalize name for check
+        check_name = "bs4" if pkg == "beautifulsoup4" else ("docx" if pkg == "python-docx" else pkg)
+        if importlib.util.find_spec(check_name) is None:
+            missing.append(pkg)
+            
+    if missing:
+        print(f"Installing missing packages: {', '.join(missing)}")
+        try:
+            subprocess.check_call([sys.executable, "-m", "pip", "install"] + missing)
+            print("Successfully installed missing packages.")
+        except Exception as e:
+            print(f"Failed to install packages: {e}")
+
+# Run check before anything else
+check_and_install_packages()
 
 # Official Microsoft XSLT for MathML to OMML
 XSLT_PATH = r"C:\Program Files\Microsoft Office\root\Office16\MML2OMML.XSL"
