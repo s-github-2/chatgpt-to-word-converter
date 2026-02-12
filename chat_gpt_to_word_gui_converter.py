@@ -193,6 +193,115 @@ def fix_mathml_for_office(mathml_str):
         # Fallback to original string if XML parsing fails
         return mathml_str
 
+
+def add_namespace(element, namespace):
+    """Adds the namespace to the element and its children"""
+    new_elem = etree.Element(
+        f'{{{namespace}}}{etree.QName(element).localname}',
+        nsmap={'m': namespace}
+    )
+    new_elem.text = element.text
+    new_elem.tail = element.tail
+    for key, value in element.attrib.items():
+        new_elem.set(key, value)
+    for child in element:
+        new_child = add_namespace(child, namespace)
+        new_elem.append(new_child)
+    return new_elem
+
+def latex_to_unicode(text):
+    """Converts common LaTeX commands to Unicode characters"""
+    # First, handle \\left and \\right commands (remove them but keep the delimiter)
+    text = re.sub(r'\\left\\?\{', '{', text)
+    text = re.sub(r'\\right\\?\}', '}', text)
+    text = re.sub(r'\\left\[', '[', text)
+    text = re.sub(r'\\right\]', ']', text)
+    text = re.sub(r'\\left\\?\(', '(', text)
+    text = re.sub(r'\\right\\?\)', ')', text)
+    text = re.sub(r'\\left\\b', '', text)  # \\left without delimiter
+    text = re.sub(r'\\right\\b', '', text)  # \\right without delimiter
+    
+    # Common LaTeX commands to Unicode
+    replacements = {
+        r'\\mathbb\{R\}': 'ℝ',
+        r'\\mathbb\{C\}': 'ℂ',
+        r'\\mathbb\{Z\}': 'ℤ',
+        r'\\mathbb\{Q\}': 'ℚ',
+        r'\\mathbb\{N\}': 'ℕ',
+        r'\\mathbb\{P\}': 'ℙ',
+        r'\\times': '×',
+        r'\\cdot': '·',
+        r'\\alpha': 'α',
+        r'\\beta': 'β',
+        r'\\gamma': 'γ',
+        r'\\delta': 'δ',
+        r'\\epsilon': 'ε',
+        r'\\varepsilon': 'ε',
+        r'\\theta': 'θ',
+        r'\\lambda': 'λ',
+        r'\\mu': 'μ',
+        r'\\pi': 'π',
+        r'\\sigma': 'σ',
+        r'\\tau': 'τ',
+        r'\\phi': 'φ',
+        r'\\varphi': 'φ',
+        r'\\infty': '∞',
+        r'\\leq': '≤',
+        r'\\geq': '≥',
+        r'\\neq': '≠',
+        r'\\approx': '≈',
+        r'\\subset': '⊂',
+        r'\\supset': '⊃',
+        r'\\in': '∈',
+        r'\\forall': '∀',
+        r'\\exists': '∃',
+        r'\\wedge': '∧',
+        r'\\vee': '∨',
+        r'\\neg': '¬',
+        r'\\emptyset': '∅',
+        r'\\rightarrow': '→',
+        r'\\leftarrow': '←',
+        r'\\Rightarrow': '⇒',
+        r'\\Leftarrow': '⇐',
+    }
+    
+    # Apply replacements
+    for latex_cmd, unicode_char in replacements.items():
+        text = re.sub(latex_cmd, unicode_char, text)
+    
+    # Handle superscripts (simple cases)
+    superscript_map = {
+        '0': '⁰', '1': '¹', '2': '²', '3': '³', '4': '⁴',
+        '5': '⁵', '6': '⁶', '7': '⁷', '8': '⁸', '9': '⁹',
+        'n': 'ⁿ', '+': '⁺', '-': '⁻', '=': '⁼'
+    }
+    
+    def replace_superscript(match):
+        sup_text = match.group(1)
+        return ''.join(superscript_map.get(c, c) for c in sup_text)
+    
+    text = re.sub(r'\^(\d+|[n+\-=])', replace_superscript, text)
+    text = re.sub(r'\^\{(\d+)\}', replace_superscript, text)
+    
+    # Handle subscripts (simple cases)
+    subscript_map = {
+        '0': '₀', '1': '₁', '2': '₂', '3': '₃', '4': '₄',
+        '5': '₅', '6': '₆', '7': '₇', '8': '₈', '9': '₉',
+        'n': 'ₙ', 'i': 'ᵢ', 'j': 'ⱼ', 'k': 'ₖ'
+    }
+    
+    def replace_subscript(match):
+        sub_text = match.group(1)
+        return ''.join(subscript_map.get(c, c) for c in sub_text)
+    
+    text = re.sub(r'_(\d+|[nijk])', replace_subscript, text)
+    text = re.sub(r'_\{(\d+|[nijk])\}', replace_subscript, text)
+    
+    # Remove remaining backslashes but preserve braces that are actual braces
+    text = text.replace('\\', '')
+    
+    return text
+
 class ChatGPTConverterGUI:
     def __init__(self, root):
         self.root = root
@@ -288,6 +397,57 @@ class ChatGPTConverterGUI:
         self.convert_btn.config(state=tk.DISABLED)
         threading.Thread(target=self.run_conversion_thread, args=(url, out), daemon=True).start()
 
+    def fetch_chatgpt_data(self, url):
+        self.log(f"Fetching: {url}")
+        headers = {'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'}
+        try:
+            html = requests.get(url, headers=headers).text
+        except Exception as e:
+            self.log(f"Fetch Error: {e}")
+            return None
+
+        soup = BeautifulSoup(html, 'html.parser')
+        conv = None
+        for s in soup.find_all('script'):
+            content = s.string or s.text
+            if not content or 'sharedConversation' not in content: continue
+            # Robust regex for JS-escaped strings
+            matches = re.findall(r'enqueue\("((?:[^"\\]|\\.)*)"\)', content)
+            for m in matches:
+                try:
+                    raw_data = json.loads(f'"{m}"')
+                    data = json.loads(raw_data)
+                    if not isinstance(data, list): continue
+                    for item in data:
+                        if isinstance(item, dict):
+                            r = self.rebuild(item, data)
+                            if isinstance(r, dict) and ('sharedConversation' in r or 'mapping' in r):
+                                conv = r.get('sharedConversation') or r
+                                break
+                    if conv: break
+                except Exception as e:
+                    continue
+            if conv: break
+        
+        if not conv:
+            self.log("Error: Could not find conversation data.")
+            return None
+        return conv
+
+    def extract_messages(self, conv):
+        mapping = conv.get('mapping', {})
+        msgs = []
+        curr = conv.get('current_node') or (list(mapping.keys())[-1] if mapping else None)
+        while curr:
+            node = mapping.get(curr)
+            if not node: break
+            m = node.get('message')
+            if m and m.get('author', {}).get('role') in ['user', 'assistant']:
+                content = ''.join([str(p) for p in m.get('content', {}).get('parts', [])])
+                msgs.insert(0, {'role': m['author']['role'], 'content': content})
+            curr = node.get('parent')
+        return msgs
+
     def rebuild(self, obj, data, memo=None):
         if memo is None: memo = {}
         obj_id = id(obj)
@@ -314,60 +474,301 @@ class ChatGPTConverterGUI:
             return res
         return obj
 
+    def process_message(self, doc, message, transform):
+        doc.add_paragraph(f"{message['role'].capitalize()}:").runs[0].bold = True
+        
+        content = message['content']
+        
+        # Split by headers and non-headers
+        # Process line by line, but keep track of whether we're in a math block
+        lines = content.split('\n')
+        i = 0
+        
+        while i < len(lines):
+            line = lines[i]
+            
+            if not line.strip():
+                i += 1
+                continue
+            
+            # Check if line is a header
+            header_match = re.match(r'^(#{1,6})\s+(.+)$', line)
+            if header_match:
+                level = len(header_match.group(1))
+                header_text = header_match.group(2)
+                
+                # Process math in header text
+                # Extract and convert inline math
+                def convert_inline_math(match):
+                    math_content = match.group(1)
+                    return latex_to_unicode(math_content)
+                
+                header_text = re.sub(r'\\\((.*?)\\\)', convert_inline_math, header_text)
+                header_text = re.sub(r'\$(.*?)\$', convert_inline_math, header_text)
+                
+                # Remove markdown bold from header text
+                header_text = re.sub(r'\*\*(.+?)\*\*', r'\1', header_text)
+                
+                doc.add_heading(header_text, level=min(level, 3))
+                i += 1
+                continue
+            
+            # Check if this line starts a display math block
+            if line.strip() == '\\[':
+                # Collect all lines until \]
+                math_lines = []
+                i += 1
+                while i < len(lines) and lines[i].strip() != '\\]':
+                    math_lines.append(lines[i])
+                    i += 1
+                
+                # Process the display math
+                if math_lines and transform:
+                    math_content = '\n'.join(math_lines)
+                    p = doc.add_paragraph()
+                    try:
+                        # Preprocess LaTeX
+                        clean = preprocess_latex_math(math_content.strip())
+                        
+                        self.log(f"Display math - Original: {math_content.strip()[:100]}")
+                        self.log(f"Display math - After preprocessing: {clean[:100]}")
+                        
+                        # LaTeX -> MathML
+                        try:
+                            mathml_str = latex2mathml.converter.convert(clean)
+                            # Fix for Office
+                            mathml_str = fix_mathml_for_office(mathml_str)
+                            self.log(f"Display math - MathML conversion successful")
+                        except Exception as e:
+                            self.log(f"Display math - LaTeX->MathML failed: {e}")
+                            self.log(f"Display math - Problematic LaTeX: {clean}")
+                            raise
+                        
+                        # Parse MathML
+                        try:
+                            mml_tree = etree.fromstring(mathml_str.encode('utf-8'))
+                        except Exception as e:
+                            self.log(f"Display math - MathML parsing failed: {e}")
+                            self.log(f"Display math - MathML string: {mathml_str[:200]}")
+                            raise
+                        
+                        # MathML -> OMML transformation
+                        try:
+                            omml_result = transform(mml_tree)
+                            omml_root = omml_result.getroot()
+                        except Exception as e:
+                            self.log(f"Display math - MathML->OMML transformation failed: {e}")
+                            raise
+                        
+                        # Add namespace
+                        math_ns = 'http://schemas.openxmlformats.org/officeDocument/2006/math'
+                        namespaced_omml = add_namespace(omml_root, math_ns)
+                        omml_str = etree.tostring(namespaced_omml, encoding='unicode')
+                        
+                        omml_element = parse_xml(omml_str)
+                        
+                        # Create a proper run for the math element
+                        run = p.add_run()
+                        run._r.append(omml_element)
+                        self.log(f"Display math - Successfully added to document")
+                        
+                    except Exception as e:
+                        self.log(f"Display math error: {type(e).__name__}: {str(e)}")
+                        self.log(f"Display math failed at line {i+1}.")
+                        p.add_run(math_content)
+                
+                i += 1
+                continue
+            
+            # Check if this line contains the start of a multi-line math block
+            # (e.g., \begin{bmatrix}, \begin{pmatrix}, \begin{array})
+            multiline_math_start = re.search(r'\\begin\{(bmatrix|pmatrix|vmatrix|matrix|array|cases|aligned)\}', line)
+            if multiline_math_start:
+                # Find the matching \end{...}
+                env_name = multiline_math_start.group(1)
+                math_lines = [line]
+                i += 1
+                
+                # Keep collecting lines until we find the closing tag
+                while i < len(lines):
+                    math_lines.append(lines[i])
+                    if f'\\end{{{env_name}}}' in lines[i]:
+                        break
+                    i += 1
+                
+                # Join all the lines to form complete LaTeX
+                complete_latex = '\n'.join(math_lines)
+                
+                # Now process this as inline math (it might have text before/after)
+                self.log(f"Multi-line math detected: {complete_latex[:100]}")
+                
+                # Check if there's text before the math
+                prefix = line[:multiline_math_start.start()]
+                
+                p = doc.add_paragraph()
+                
+                # Add prefix text if exists
+                if prefix.strip():
+                    # Check for any inline formatting in prefix
+                    bold_parts = re.split(r'(\*\*.*?\*\*)', prefix)
+                    for bp in bold_parts:
+                        if bp.startswith('**') and bp.endswith('**'):
+                            p.add_run(bp[2:-2]).bold = True
+                        elif bp:
+                            p.add_run(bp)
+                
+                # Process the math block
+                if transform:
+                    try:
+                        # Extract just the LaTeX math (including delimiters)
+                        latex_match = re.search(r'(\\begin\{' + env_name + r'\}.*?\\end\{' + env_name + r'\})', complete_latex, flags=re.DOTALL)
+                        if latex_match:
+                            latex_code = latex_match.group(1)
+                            
+                            # Check if it's wrapped in $ or \( \)
+                            full_match = re.search(r'(\$+|\\\()(.*?\\begin\{' + env_name + r'\}.*?\\end\{' + env_name + r'\}.*?)(\$+|\\\))', complete_latex, flags=re.DOTALL)
+                            if full_match:
+                                latex_code = full_match.group(2)
+                            
+                            self.log(f"Extracted LaTeX: {latex_code[:100]}")
+                            
+                            # Preprocess LaTeX
+                            clean = preprocess_latex_math(latex_code.strip())
+                            
+                            self.log(f"After preprocessing: {clean[:100]}")
+                            
+                            # LaTeX -> MathML
+                            try:
+                                mathml_str = latex2mathml.converter.convert(clean)
+                                # Fix for Office
+                                mathml_str = fix_mathml_for_office(mathml_str)
+                            except Exception as e:
+                                self.log(f"Multi-line math - LaTeX->MathML failed: {type(e).__name__}: {e}")
+                                self.log(f"Problematic LaTeX: {clean}")
+                                raise
+                            
+                            # Parse MathML
+                            mml_tree = etree.fromstring(mathml_str.encode('utf-8'))
+                            
+                            # Transform to OMML
+                            omml_result = transform(mml_tree)
+                            omml_root = omml_result.getroot()
+                            
+                            # Add namespace
+                            math_ns = 'http://schemas.openxmlformats.org/officeDocument/2006/math'
+                            namespaced_omml = add_namespace(omml_root, math_ns)
+                            omml_str = etree.tostring(namespaced_omml, encoding='unicode')
+                            
+                            omml_element = parse_xml(omml_str)
+                            
+                            # Create a proper run for the math element
+                            run = p.add_run()
+                            run._r.append(omml_element)
+                            
+                            self.log(f"Multi-line math successfully rendered")
+                            
+                    except Exception as e:
+                        self.log(f"Multi-line math error: {type(e).__name__}: {str(e)}")
+                        self.log(f"Multi-line math failed near line {i+1}.")
+                        p.add_run(complete_latex)
+                else:
+                    p.add_run(complete_latex)
+                
+                i += 1
+                continue
+            
+            # Process regular paragraph with inline math and markdown
+            p = doc.add_paragraph()
+            parts = re.split(r'(\$\$.*?\$\$|\$.*?\$|\\\(.*?\\\))', line, flags=re.DOTALL)
+            
+            for part in parts:
+                if not part: continue
+                # Check if this is inline math
+                is_math = False
+                clean = part
+                
+                if part.startswith('$$') and part.endswith('$$'):
+                    clean = part[2:-2]
+                    is_math = True
+                elif part.startswith('$') and part.endswith('$') and len(part) > 1:
+                    clean = part[1:-1]
+                    is_math = True
+                elif part.startswith('\\(') and part.endswith('\\)'):
+                    clean = part[2:-2]
+                    is_math = True
+                
+                if is_math and transform:
+                    try:
+                        # Preprocess LaTeX
+                        clean = preprocess_latex_math(clean.strip())
+                        
+                        self.log(f"Inline math - Processing: {clean[:80]}")
+                        
+                        # LaTeX -> MathML
+                        try:
+                            mathml_str = latex2mathml.converter.convert(clean)
+                            # Fix for Office
+                            mathml_str = fix_mathml_for_office(mathml_str)
+                        except Exception as e:
+                            self.log(f"Inline math - LaTeX->MathML failed: {type(e).__name__}: {e}")
+                            self.log(f"Inline math - Problematic LaTeX: {clean}")
+                            raise
+                        
+                        # Parse MathML
+                        try:
+                            mml_tree = etree.fromstring(mathml_str.encode('utf-8'))
+                        except Exception as e:
+                            self.log(f"Inline math - MathML parsing failed: {e}")
+                            raise
+                        
+                        # MathML -> OMML transformation
+                        try:
+                            omml_result = transform(mml_tree)
+                            omml_root = omml_result.getroot()
+                        except Exception as e:
+                            self.log(f"Inline math - MathML->OMML transformation failed: {e}")
+                            raise
+                        
+                        # Add namespace
+                        math_ns = 'http://schemas.openxmlformats.org/officeDocument/2006/math'
+                        namespaced_omml = add_namespace(omml_root, math_ns)
+                        omml_str = etree.tostring(namespaced_omml, encoding='unicode')
+                        
+                        omml_element = parse_xml(omml_str)
+                        
+                        # Create a proper run for the math element
+                        run = p.add_run()
+                        run._r.append(omml_element)
+                        
+                    except Exception as e:
+                        self.log(f"Inline math error: {type(e).__name__}: {str(e)}")
+                        p.add_run(clean)
+                else:
+                    # Regular text - process markdown formatting
+                    bold_parts = re.split(r'(\*\*.*?\*\*)', part)
+                    for bp in bold_parts:
+                        if bp.startswith('**') and bp.endswith('**'):
+                            p.add_run(bp[2:-2]).bold = True
+                        elif bp:
+                            p.add_run(bp)
+            
+            i += 1
+
     def run_conversion_thread(self, url, out_file):
         try:
-            self.log(f"Fetching: {url}")
-            headers = {'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'}
-            try:
-                html = requests.get(url, headers=headers).text
-            except Exception as e:
-                self.log(f"Fetch Error: {e}")
-                return
+            # 1. Fetch Data
+            conv = self.fetch_chatgpt_data(url)
+            if not conv: return
 
-            soup = BeautifulSoup(html, 'html.parser')
-            conv = None
-            for s in soup.find_all('script'):
-                content = s.string or s.text
-                if not content or 'sharedConversation' not in content: continue
-                # Robust regex for JS-escaped strings
-                matches = re.findall(r'enqueue\("((?:[^"\\]|\\.)*)"\)', content)
-                for m in matches:
-                    try:
-                        raw_data = json.loads(f'"{m}"')
-                        data = json.loads(raw_data)
-                        if not isinstance(data, list): continue
-                        for item in data:
-                            if isinstance(item, dict):
-                                r = self.rebuild(item, data)
-                                if isinstance(r, dict) and ('sharedConversation' in r or 'mapping' in r):
-                                    conv = r.get('sharedConversation') or r
-                                    break
-                        if conv: break
-                    except Exception as e:
-                        continue
-                if conv: break
-            
-            if not conv:
-                self.log("Error: Could not find conversation data.")
-                return
-
-            mapping = conv.get('mapping', {})
-            msgs = []
-            curr = conv.get('current_node') or (list(mapping.keys())[-1] if mapping else None)
-            while curr:
-                node = mapping.get(curr)
-                if not node: break
-                m = node.get('message')
-                if m and m.get('author', {}).get('role') in ['user', 'assistant']:
-                    content = ''.join([str(p) for p in m.get('content', {}).get('parts', [])])
-                    msgs.insert(0, {'role': m['author']['role'], 'content': content})
-                curr = node.get('parent')
-
+            # 2. Extract Messages
+            msgs = self.extract_messages(conv)
             self.log(f"Found {len(msgs)} messages. Generating Word doc...")
+            
+            # 3. Initialize Document
             doc = Document()
             doc.add_heading('ChatGPT Extract', 0)
             
-            # Load transformation
+            # 4. Load Transformation
             if not os.path.exists(XSLT_PATH):
                 self.log(f"WARNING: XSLT not found at {XSLT_PATH}. Math will be plain text.")
                 transform = None
@@ -379,398 +780,15 @@ class ChatGPTConverterGUI:
                     self.log(f"XSLT Load Error: {e}")
                     transform = None
 
+            # 5. Process Messages
             for m in msgs:
-                doc.add_paragraph(f"{m['role'].capitalize()}:").runs[0].bold = True
-                
-                content = m['content']
-                
-                # Split by headers and non-headers
-                # Process line by line, but keep track of whether we're in a math block
-                lines = content.split('\n')
-                i = 0
-                
-                # Define the add_namespace function once at the top level
-                def add_namespace(element, namespace):
-                    new_elem = etree.Element(
-                        f'{{{namespace}}}{etree.QName(element).localname}',
-                        nsmap={'m': namespace}
-                    )
-                    new_elem.text = element.text
-                    new_elem.tail = element.tail
-                    for key, value in element.attrib.items():
-                        new_elem.set(key, value)
-                    for child in element:
-                        new_child = add_namespace(child, namespace)
-                        new_elem.append(new_child)
-                    return new_elem
-                
-                while i < len(lines):
-                    line = lines[i]
-                    
-                    if not line.strip():
-                        i += 1
-                        continue
-                    
-                    # Check if line is a header
-                    header_match = re.match(r'^(#{1,6})\s+(.+)$', line)
-                    if header_match:
-                        level = len(header_match.group(1))
-                        header_text = header_match.group(2)
-                        
-                        # Convert common LaTeX to Unicode for headers
-                        def latex_to_unicode(text):
-                            # First, handle \left and \right commands (remove them but keep the delimiter)
-                            text = re.sub(r'\\left\\?\{', '{', text)
-                            text = re.sub(r'\\right\\?\}', '}', text)
-                            text = re.sub(r'\\left\[', '[', text)
-                            text = re.sub(r'\\right\]', ']', text)
-                            text = re.sub(r'\\left\\?\(', '(', text)
-                            text = re.sub(r'\\right\\?\)', ')', text)
-                            text = re.sub(r'\\left\\b', '', text)  # \left without delimiter
-                            text = re.sub(r'\\right\\b', '', text)  # \right without delimiter
-                            
-                            # Common LaTeX commands to Unicode
-                            replacements = {
-                                r'\\mathbb\{R\}': 'ℝ',
-                                r'\\mathbb\{C\}': 'ℂ',
-                                r'\\mathbb\{Z\}': 'ℤ',
-                                r'\\mathbb\{Q\}': 'ℚ',
-                                r'\\mathbb\{N\}': 'ℕ',
-                                r'\\mathbb\{P\}': 'ℙ',
-                                r'\\times': '×',
-                                r'\\cdot': '·',
-                                r'\\alpha': 'α',
-                                r'\\beta': 'β',
-                                r'\\gamma': 'γ',
-                                r'\\delta': 'δ',
-                                r'\\epsilon': 'ε',
-                                r'\\varepsilon': 'ε',
-                                r'\\theta': 'θ',
-                                r'\\lambda': 'λ',
-                                r'\\mu': 'μ',
-                                r'\\pi': 'π',
-                                r'\\sigma': 'σ',
-                                r'\\tau': 'τ',
-                                r'\\phi': 'φ',
-                                r'\\varphi': 'φ',
-                                r'\\infty': '∞',
-                                r'\\leq': '≤',
-                                r'\\geq': '≥',
-                                r'\\neq': '≠',
-                                r'\\approx': '≈',
-                                r'\\subset': '⊂',
-                                r'\\supset': '⊃',
-                                r'\\in': '∈',
-                                r'\\forall': '∀',
-                                r'\\exists': '∃',
-                                r'\\wedge': '∧',
-                                r'\\vee': '∨',
-                                r'\\neg': '¬',
-                                r'\\emptyset': '∅',
-                                r'\\rightarrow': '→',
-                                r'\\leftarrow': '←',
-                                r'\\Rightarrow': '⇒',
-                                r'\\Leftarrow': '⇐',
-                            }
-                            
-                            # Apply replacements
-                            for latex, unicode_char in replacements.items():
-                                text = re.sub(latex, unicode_char, text)
-                            
-                            # Handle superscripts (simple cases)
-                            superscript_map = {
-                                '0': '⁰', '1': '¹', '2': '²', '3': '³', '4': '⁴',
-                                '5': '⁵', '6': '⁶', '7': '⁷', '8': '⁸', '9': '⁹',
-                                'n': 'ⁿ', '+': '⁺', '-': '⁻', '=': '⁼'
-                            }
-                            
-                            def replace_superscript(match):
-                                sup_text = match.group(1)
-                                return ''.join(superscript_map.get(c, c) for c in sup_text)
-                            
-                            text = re.sub(r'\^(\d+|[n+\-=])', replace_superscript, text)
-                            text = re.sub(r'\^\{(\d+)\}', replace_superscript, text)
-                            
-                            # Handle subscripts (simple cases)
-                            subscript_map = {
-                                '0': '₀', '1': '₁', '2': '₂', '3': '₃', '4': '₄',
-                                '5': '₅', '6': '₆', '7': '₇', '8': '₈', '9': '₉',
-                                'n': 'ₙ', 'i': 'ᵢ', 'j': 'ⱼ', 'k': 'ₖ'
-                            }
-                            
-                            def replace_subscript(match):
-                                sub_text = match.group(1)
-                                return ''.join(subscript_map.get(c, c) for c in sub_text)
-                            
-                            text = re.sub(r'_(\d+|[nijk])', replace_subscript, text)
-                            text = re.sub(r'_\{(\d+|[nijk])\}', replace_subscript, text)
-                            
-                            # Remove remaining backslashes but preserve braces that are actual braces
-                            text = text.replace('\\', '')
-                            
-                            return text
-                        
-                        # Process math in header text
-                        # Extract and convert inline math
-                        def convert_inline_math(match):
-                            math_content = match.group(1)
-                            return latex_to_unicode(math_content)
-                        
-                        header_text = re.sub(r'\\\((.*?)\\\)', convert_inline_math, header_text)
-                        header_text = re.sub(r'\$(.*?)\$', convert_inline_math, header_text)
-                        
-                        # Remove markdown bold from header text
-                        header_text = re.sub(r'\*\*(.+?)\*\*', r'\1', header_text)
-                        
-                        doc.add_heading(header_text, level=min(level, 3))
-                        i += 1
-                        continue
-                    
-                    # Check if this line starts a display math block
-                    if line.strip() == '\\[':
-                        # Collect all lines until \]
-                        math_lines = []
-                        i += 1
-                        while i < len(lines) and lines[i].strip() != '\\]':
-                            math_lines.append(lines[i])
-                            i += 1
-                        
-                        # Process the display math
-                        if math_lines and transform:
-                            math_content = '\n'.join(math_lines)
-                            p = doc.add_paragraph()
-                            try:
-                                # Preprocess LaTeX
-                                clean = preprocess_latex_math(math_content.strip())
-                                
-                                self.log(f"Display math - Original: {math_content.strip()[:100]}")
-                                self.log(f"Display math - After preprocessing: {clean[:100]}")
-                                
-                                # LaTeX -> MathML
-                                try:
-                                    mathml_str = latex2mathml.converter.convert(clean)
-                                    # Fix for Office
-                                    mathml_str = fix_mathml_for_office(mathml_str)
-                                    self.log(f"Display math - MathML conversion successful")
-                                except Exception as e:
-                                    self.log(f"Display math - LaTeX->MathML failed: {e}")
-                                    self.log(f"Display math - Problematic LaTeX: {clean}")
-                                    raise
-                                
-                                # Parse MathML
-                                try:
-                                    mml_tree = etree.fromstring(mathml_str.encode('utf-8'))
-                                except Exception as e:
-                                    self.log(f"Display math - MathML parsing failed: {e}")
-                                    self.log(f"Display math - MathML string: {mathml_str[:200]}")
-                                    raise
-                                
-                                # MathML -> OMML transformation
-                                try:
-                                    omml_result = transform(mml_tree)
-                                    omml_root = omml_result.getroot()
-                                except Exception as e:
-                                    self.log(f"Display math - MathML->OMML transformation failed: {e}")
-                                    raise
-                                
-                                # Add namespace
-                                math_ns = 'http://schemas.openxmlformats.org/officeDocument/2006/math'
-                                namespaced_omml = add_namespace(omml_root, math_ns)
-                                omml_str = etree.tostring(namespaced_omml, encoding='unicode')
-                                
-                                omml_element = parse_xml(omml_str)
-                                
-                                # Create a proper run for the math element
-                                run = p.add_run()
-                                run._r.append(omml_element)
-                                self.log(f"Display math - Successfully added to document")
-                                
-                            except Exception as e:
-                                self.log(f"Display math error: {type(e).__name__}: {str(e)}")
-                                import traceback
-                                self.log(f"Display math failed at line {i+1}. Traceback:\n{traceback.format_exc()}")
-                                p.add_run(math_content)
-                        
-                        i += 1
-                        continue
-                    
-                    # Check if this line contains the start of a multi-line math block
-                    # (e.g., \begin{bmatrix}, \begin{pmatrix}, \begin{array})
-                    multiline_math_start = re.search(r'\\begin\{(bmatrix|pmatrix|vmatrix|matrix|array|cases|aligned)\}', line)
-                    if multiline_math_start:
-                        # Find the matching \end{...}
-                        env_name = multiline_math_start.group(1)
-                        math_lines = [line]
-                        i += 1
-                        
-                        # Keep collecting lines until we find the closing tag
-                        while i < len(lines):
-                            math_lines.append(lines[i])
-                            if f'\\end{{{env_name}}}' in lines[i]:
-                                break
-                            i += 1
-                        
-                        # Join all the lines to form complete LaTeX
-                        complete_latex = '\n'.join(math_lines)
-                        
-                        # Now process this as inline math (it might have text before/after)
-                        self.log(f"Multi-line math detected: {complete_latex[:100]}")
-                        
-                        # Check if there's text before the math
-                        prefix = line[:multiline_math_start.start()]
-                        
-                        p = doc.add_paragraph()
-                        
-                        # Add prefix text if exists
-                        if prefix.strip():
-                            # Check for any inline formatting in prefix
-                            bold_parts = re.split(r'(\*\*.*?\*\*)', prefix)
-                            for bp in bold_parts:
-                                if bp.startswith('**') and bp.endswith('**'):
-                                    p.add_run(bp[2:-2]).bold = True
-                                elif bp:
-                                    p.add_run(bp)
-                        
-                        # Process the math block
-                        if transform:
-                            try:
-                                # Extract just the LaTeX math (including delimiters)
-                                latex_match = re.search(r'(\\begin\{' + env_name + r'\}.*?\\end\{' + env_name + r'\})', complete_latex, flags=re.DOTALL)
-                                if latex_match:
-                                    latex_code = latex_match.group(1)
-                                    
-                                    # Check if it's wrapped in $ or \( \)
-                                    full_match = re.search(r'(\$+|\\\()(.*?\\begin\{' + env_name + r'\}.*?\\end\{' + env_name + r'\}.*?)(\$+|\\\))', complete_latex, flags=re.DOTALL)
-                                    if full_match:
-                                        latex_code = full_match.group(2)
-                                    
-                                    self.log(f"Extracted LaTeX: {latex_code[:100]}")
-                                    
-                                    # Preprocess LaTeX
-                                    clean = preprocess_latex_math(latex_code.strip())
-                                    
-                                    self.log(f"After preprocessing: {clean[:100]}")
-                                    
-                                    # LaTeX -> MathML
-                                    try:
-                                        mathml_str = latex2mathml.converter.convert(clean)
-                                        # Fix for Office
-                                        mathml_str = fix_mathml_for_office(mathml_str)
-                                    except Exception as e:
-                                        self.log(f"Multi-line math - LaTeX->MathML failed: {type(e).__name__}: {e}")
-                                        self.log(f"Problematic LaTeX: {clean}")
-                                        raise
-                                    
-                                    # Parse MathML
-                                    mml_tree = etree.fromstring(mathml_str.encode('utf-8'))
-                                    
-                                    # Transform to OMML
-                                    omml_result = transform(mml_tree)
-                                    omml_root = omml_result.getroot()
-                                    
-                                    # Add namespace
-                                    math_ns = 'http://schemas.openxmlformats.org/officeDocument/2006/math'
-                                    namespaced_omml = add_namespace(omml_root, math_ns)
-                                    omml_str = etree.tostring(namespaced_omml, encoding='unicode')
-                                    
-                                    omml_element = parse_xml(omml_str)
-                                    
-                                    # Create a proper run for the math element
-                                    run = p.add_run()
-                                    run._r.append(omml_element)
-                                    
-                                    self.log(f"Multi-line math successfully rendered")
-                                    
-                            except Exception as e:
-                                self.log(f"Multi-line math error: {type(e).__name__}: {str(e)}")
-                                import traceback
-                                self.log(f"Multi-line math failed near line {i+1}. Traceback:\n{traceback.format_exc()}")
-                                p.add_run(complete_latex)
-                        else:
-                            p.add_run(complete_latex)
-                        
-                        i += 1
-                        continue
-                    
-                    # Process regular paragraph with inline math and markdown
-                    p = doc.add_paragraph()
-                    parts = re.split(r'(\$\$.*?\$\$|\$.*?\$|\\\(.*?\\\))', line, flags=re.DOTALL)
-                    
-                    for part in parts:
-                        if not part: continue
-                        # Check if this is inline math
-                        is_math = False
-                        clean = part
-                        
-                        if part.startswith('$$') and part.endswith('$$'):
-                            clean = part[2:-2]
-                            is_math = True
-                        elif part.startswith('$') and part.endswith('$') and len(part) > 1:
-                            clean = part[1:-1]
-                            is_math = True
-                        elif part.startswith('\\(') and part.endswith('\\)'):
-                            clean = part[2:-2]
-                            is_math = True
-                        
-                        if is_math and transform:
-                            try:
-                                # Preprocess LaTeX
-                                clean = preprocess_latex_math(clean.strip())
-                                
-                                self.log(f"Inline math - Processing: {clean[:80]}")
-                                
-                                # LaTeX -> MathML
-                                try:
-                                    mathml_str = latex2mathml.converter.convert(clean)
-                                    # Fix for Office
-                                    mathml_str = fix_mathml_for_office(mathml_str)
-                                except Exception as e:
-                                    self.log(f"Inline math - LaTeX->MathML failed: {type(e).__name__}: {e}")
-                                    self.log(f"Inline math - Problematic LaTeX: {clean}")
-                                    raise
-                                
-                                # Parse MathML
-                                try:
-                                    mml_tree = etree.fromstring(mathml_str.encode('utf-8'))
-                                except Exception as e:
-                                    self.log(f"Inline math - MathML parsing failed: {e}")
-                                    raise
-                                
-                                # MathML -> OMML transformation
-                                try:
-                                    omml_result = transform(mml_tree)
-                                    omml_root = omml_result.getroot()
-                                except Exception as e:
-                                    self.log(f"Inline math - MathML->OMML transformation failed: {e}")
-                                    raise
-                                
-                                # Add namespace
-                                math_ns = 'http://schemas.openxmlformats.org/officeDocument/2006/math'
-                                namespaced_omml = add_namespace(omml_root, math_ns)
-                                omml_str = etree.tostring(namespaced_omml, encoding='unicode')
-                                
-                                omml_element = parse_xml(omml_str)
-                                
-                                # Create a proper run for the math element
-                                run = p.add_run()
-                                run._r.append(omml_element)
-                                
-                            except Exception as e:
-                                self.log(f"Inline math error: {type(e).__name__}: {str(e)}")
-                                import traceback
-                                self.log(f"Inline math failed in paragraph near line {i+1}. Traceback:\n{traceback.format_exc()}")
-                                p.add_run(clean)
-                        else:
-                            # Regular text - process markdown formatting
-                            bold_parts = re.split(r'(\*\*.*?\*\*)', part)
-                            for bp in bold_parts:
-                                if bp.startswith('**') and bp.endswith('**'):
-                                    p.add_run(bp[2:-2]).bold = True
-                                elif bp:
-                                    p.add_run(bp)
-                    
-                    i += 1
-            
+                try:
+                    self.process_message(doc, m, transform)
+                except Exception as e:
+                    self.log(f"Error processing message: {e}")
+                    # Continue to next message instead of crashing entirely
+
+            # 6. Save Document
             doc.save(out_file)
             self.log(f"SUCCESS: {out_file} created.")
             messagebox.showinfo("Success", f"Document saved to:\n{out_file}")
@@ -778,6 +796,9 @@ class ChatGPTConverterGUI:
         except Exception as e:
             self.log(f"CRITICAL ERROR: {e}")
             messagebox.showerror("Error", f"An error occurred: {e}")
+            # print stack trace
+            import traceback
+            traceback.print_exc()
         finally:
             self.convert_btn.config(state=tk.NORMAL)
 
