@@ -152,98 +152,7 @@ class ChatGPTConverter:
         
         return latex_str
 
-    def latex_to_unicode(self, text):
-        """Converts common LaTeX commands to Unicode characters"""
-        # First, handle \\left and \\right commands (remove them but keep the delimiter)
-        text = re.sub(r'\\left\\?\{', '{', text)
-        text = re.sub(r'\\right\\?\}', '}', text)
-        text = re.sub(r'\\left\[', '[', text)
-        text = re.sub(r'\\right\]', ']', text)
-        text = re.sub(r'\\left\\?\(', '(', text)
-        text = re.sub(r'\\right\\?\)', ')', text)
-        text = re.sub(r'\\left\\b', '', text)  # \\left without delimiter
-        text = re.sub(r'\\right\\b', '', text)  # \\right without delimiter
-        
-        # Common LaTeX commands to Unicode
-        replacements = {
-            r'\\mathbb\{R\}': 'ℝ',
-            r'\\mathbb\{C\}': 'ℂ',
-            r'\\mathbb\{Z\}': 'ℤ',
-            r'\\mathbb\{Q\}': 'ℚ',
-            r'\\mathbb\{N\}': 'ℕ',
-            r'\\mathbb\{P\}': 'ℙ',
-            r'\\times': '×',
-            r'\\cdot': '·',
-            r'\\alpha': 'α',
-            r'\\beta': 'β',
-            r'\\gamma': 'γ',
-            r'\\delta': 'δ',
-            r'\\epsilon': 'ε',
-            r'\\varepsilon': 'ε',
-            r'\\theta': 'θ',
-            r'\\lambda': 'λ',
-            r'\\mu': 'μ',
-            r'\\pi': 'π',
-            r'\\sigma': 'σ',
-            r'\\tau': 'τ',
-            r'\\phi': 'φ',
-            r'\\varphi': 'φ',
-            r'\\infty': '∞',
-            r'\\leq': '≤',
-            r'\\geq': '≥',
-            r'\\neq': '≠',
-            r'\\approx': '≈',
-            r'\\subset': '⊂',
-            r'\\supset': '⊃',
-            r'\\in': '∈',
-            r'\\forall': '∀',
-            r'\\exists': '∃',
-            r'\\wedge': '∧',
-            r'\\vee': '∨',
-            r'\\neg': '¬',
-            r'\\emptyset': '∅',
-            r'\\rightarrow': '→',
-            r'\\leftarrow': '←',
-            r'\\Rightarrow': '⇒',
-            r'\\Leftarrow': '⇐',
-        }
-        
-        # Apply replacements
-        for latex_cmd, unicode_char in replacements.items():
-            text = re.sub(latex_cmd, unicode_char, text)
-        
-        # Handle superscripts (simple cases)
-        superscript_map = {
-            '0': '⁰', '1': '¹', '2': '²', '3': '³', '4': '⁴',
-            '5': '⁵', '6': '⁶', '7': '⁷', '8': '⁸', '9': '⁹',
-            'n': 'ⁿ', '+': '⁺', '-': '⁻', '=': '⁼'
-        }
-        
-        def replace_superscript(match):
-            sup_text = match.group(1)
-            return ''.join(superscript_map.get(c, c) for c in sup_text)
-        
-        text = re.sub(r'\^(\d+|[n+\-=])', replace_superscript, text)
-        text = re.sub(r'\^\{(\d+)\}', replace_superscript, text)
-        
-        # Handle subscripts (simple cases)
-        subscript_map = {
-            '0': '₀', '1': '₁', '2': '₂', '3': '₃', '4': '₄',
-            '5': '₅', '6': '₆', '7': '₇', '8': '₈', '9': '₉',
-            'n': 'ₙ', 'i': 'ᵢ', 'j': 'ⱼ', 'k': 'ₖ'
-        }
-        
-        def replace_subscript(match):
-            sub_text = match.group(1)
-            return ''.join(subscript_map.get(c, c) for c in sub_text)
-        
-        text = re.sub(r'_(\d+|[nijk])', replace_subscript, text)
-        text = re.sub(r'_\{(\d+|[nijk])\}', replace_subscript, text)
-        
-        # Remove remaining backslashes but preserve braces that are actual braces
-        text = text.replace('\\', '')
-        
-        return text
+
 
     def fix_mathml_for_office(self, mathml_str):
         """
@@ -329,6 +238,111 @@ class ChatGPTConverter:
             new_elem.append(new_child)
         return new_elem
 
+    def process_text_runs(self, paragraph, text, transform):
+        """
+        Processes text, handling inline math (delimiters an heuristics) and markdown bold.
+        Appends runs to the provided paragraph.
+        """
+        parts = re.split(r'(\$\$.*?\$\$|\$.*?\$|\\\(.*?\\\))', text, flags=re.DOTALL)
+        
+        for part in parts:
+            if not part: continue
+            # Check if this is inline math
+            is_math = False
+            clean = part
+            
+            if part.startswith('$$') and part.endswith('$$'):
+                clean = part[2:-2]
+                is_math = True
+            elif part.startswith('$') and part.endswith('$') and len(part) > 1:
+                clean = part[1:-1]
+                is_math = True
+            elif part.startswith('\\(') and part.endswith('\\)'):
+                clean = part[2:-2]
+                is_math = True
+            
+            # Heuristic: Check if text contains strong LaTeX indicators even without delimiters
+            if not is_math and transform:
+                # List of LaTeX commands that strongly suggest math context
+                latex_indicators = [
+                    '\\text{', '\\times', '\\frac', '\\sum', '\\int', '\\sqrt', 
+                    '\\begin{', '\\left', '\\right', '\\mathbb', '\\mathcal',
+                    '\\alpha', '\\beta', '\\gamma', '\\sigma', '\\theta', '\\lambda',
+                    '\\cdot', '\\geq', '\\leq', '\\neq', '\\approx'
+                ]
+                
+                # Check if any indicator is present
+                if any(indicator in part for indicator in latex_indicators):
+                    # Attempt to interpret as math
+                    try:
+                        test_clean = self.preprocess_latex_math(part.strip())
+                        # Try a dry run conversion to see if it's valid LaTeX/MathML
+                        latex2mathml.converter.convert(test_clean)
+                        
+                        # If we get here, it's likely valid math
+                        clean = test_clean
+                        is_math = True
+                        self.log(f"Heuristic math detection found: {part[:50]}...")
+                    except:
+                        # Not valid math, treat as text
+                        is_math = False
+
+            if is_math and transform:
+                try:
+                    # Preprocess LaTeX
+                    clean = self.preprocess_latex_math(clean.strip())
+                    
+                    self.log(f"Inline math - Processing: {clean[:80]}")
+                    
+                    # LaTeX -> MathML
+                    try:
+                        mathml_str = latex2mathml.converter.convert(clean)
+                        # Fix for Office
+                        mathml_str = self.fix_mathml_for_office(mathml_str)
+                    except Exception as e:
+                        self.log(f"Inline math - LaTeX->MathML failed: {type(e).__name__}: {e}")
+                        self.log(f"Inline math - Problematic LaTeX: {clean}")
+                        raise
+                    
+                    # Parse MathML
+                    try:
+                        mml_tree = etree.fromstring(mathml_str.encode('utf-8'))
+                    except Exception as e:
+                        # self.log(f"Inline math - MathML parsing failed: {e}")
+                        raise
+                    
+                    # MathML -> OMML transformation
+                    try:
+                        omml_result = transform(mml_tree)
+                        omml_root = omml_result.getroot()
+                    except Exception as e:
+                        # self.log(f"Inline math - MathML->OMML transformation failed: {e}")
+                        raise
+                    
+                    # Add namespace
+                    math_ns = 'http://schemas.openxmlformats.org/officeDocument/2006/math'
+                    namespaced_omml = self.add_namespace(omml_root, math_ns)
+                    omml_str = etree.tostring(namespaced_omml, encoding='unicode')
+                    
+                    omml_element = parse_xml(omml_str)
+                    
+                    # Create a proper run for the math element
+                    run = paragraph.add_run()
+                    run._r.append(omml_element)
+                    
+                except Exception as e:
+                    # Quietly fall back to text for heuristic matches to avoid log spam
+                    # self.log(f"Inline math error: {type(e).__name__}: {str(e)}")
+                    paragraph.add_run(clean)
+            else:
+                # Regular text - process markdown formatting
+                bold_parts = re.split(r'(\*\*.*?\*\*)', part)
+                for bp in bold_parts:
+                    if bp.startswith('**') and bp.endswith('**'):
+                        paragraph.add_run(bp[2:-2]).bold = True
+                    elif bp:
+                        paragraph.add_run(bp)
+
     def process_message(self, doc, message, transform):
         doc.add_paragraph(f"{message['role'].capitalize()}:").runs[0].bold = True
         
@@ -344,22 +358,16 @@ class ChatGPTConverter:
                 continue
             
             # Check if line is a header
+            # Check if line is a header
             header_match = re.match(r'^(#{1,6})\s+(.+)$', line)
             if header_match:
                 level = len(header_match.group(1))
                 header_text = header_match.group(2)
                 
-                def convert_inline_math_header(match):
-                    math_content = match.group(1)
-                    return self.latex_to_unicode(math_content)
+                # Create empty heading and process content specifically
+                h = doc.add_heading('', level=min(level, 3))
+                self.process_text_runs(h, header_text, transform)
                 
-                header_text = re.sub(r'\\\((.*?)\\\)', convert_inline_math_header, header_text)
-                header_text = re.sub(r'\$(.*?)\$', convert_inline_math_header, header_text)
-                
-                # Remove markdown bold from header text
-                header_text = re.sub(r'\*\*(.+?)\*\*', r'\1', header_text)
-                
-                doc.add_heading(header_text, level=min(level, 3))
                 i += 1
                 continue
             
@@ -499,105 +507,9 @@ class ChatGPTConverter:
             
             # Process regular paragraph with inline math and markdown
             p = doc.add_paragraph()
-            parts = re.split(r'(\$\$.*?\$\$|\$.*?\$|\\\(.*?\\\))', line, flags=re.DOTALL)
-            
-            for part in parts:
-                if not part: continue
-                # Check if this is inline math
-                is_math = False
-                clean = part
-                
-                if part.startswith('$$') and part.endswith('$$'):
-                    clean = part[2:-2]
-                    is_math = True
-                elif part.startswith('$') and part.endswith('$') and len(part) > 1:
-                    clean = part[1:-1]
-                    is_math = True
-                elif part.startswith('\\(') and part.endswith('\\)'):
-                    clean = part[2:-2]
-                    is_math = True
-                
-                # Heuristic: Check if text contains strong LaTeX indicators even without delimiters
-                if not is_math and transform:
-                    # List of LaTeX commands that strongly suggest math context
-                    latex_indicators = [
-                        '\\text{', '\\times', '\\frac', '\\sum', '\\int', '\\sqrt', 
-                        '\\begin{', '\\left', '\\right', '\\mathbb', '\\mathcal',
-                        '\\alpha', '\\beta', '\\gamma', '\\sigma', '\\theta', '\\lambda',
-                        '\\cdot', '\\geq', '\\leq', '\\neq', '\\approx'
-                    ]
-                    
-                    # Check if any indicator is present
-                    if any(indicator in part for indicator in latex_indicators):
-                        # Attempt to interpret as math
-                        # We use a try-except block specifically for this heuristic
-                        # If it fails, we fall back to treating it as text
-                        try:
-                            test_clean = self.preprocess_latex_math(part.strip())
-                            # Try a dry run conversion to see if it's valid LaTeX/MathML
-                            latex2mathml.converter.convert(test_clean)
-                            
-                            # If we get here, it's likely valid math
-                            clean = test_clean
-                            is_math = True
-                            self.log(f"Heuristic math detection found: {part[:50]}...")
-                        except:
-                            # Not valid math, treat as text
-                            is_math = False
-
-                if is_math and transform:
-                    try:
-                        # Preprocess LaTeX
-                        clean = self.preprocess_latex_math(clean.strip())
-                        
-                        # LaTeX -> MathML
-                        try:
-                            mathml_str = latex2mathml.converter.convert(clean)
-                            # Fix for Office
-                            mathml_str = self.fix_mathml_for_office(mathml_str)
-                        except Exception as e:
-                            # If it was a heuristic match, maybe it wasn't math after all?
-                            # But we already did a dry run.
-                            raise
-                        
-                        # Parse MathML
-                        try:
-                            mml_tree = etree.fromstring(mathml_str.encode('utf-8'))
-                        except Exception as e:
-                            # self.log(f"Inline math - MathML parsing failed: {e}")
-                            raise
-                        
-                        # MathML -> OMML transformation
-                        try:
-                            omml_result = transform(mml_tree)
-                            omml_root = omml_result.getroot()
-                        except Exception as e:
-                            # self.log(f"Inline math - MathML->OMML transformation failed: {e}")
-                            raise
-                        
-                        # Add namespace
-                        math_ns = 'http://schemas.openxmlformats.org/officeDocument/2006/math'
-                        namespaced_omml = self.add_namespace(omml_root, math_ns)
-                        omml_str = etree.tostring(namespaced_omml, encoding='unicode')
-                        
-                        omml_element = parse_xml(omml_str)
-                        
-                        # Create a proper run for the math element
-                        run = p.add_run()
-                        run._r.append(omml_element)
-                        
-                    except Exception as e:
-                        # Quietly fall back to text for heuristic matches to avoid log spam
-                        # self.log(f"Inline math error: {type(e).__name__}: {str(e)}")
-                        p.add_run(clean)
-                else:
-                    # Regular text - process markdown formatting
-                    bold_parts = re.split(r'(\*\*.*?\*\*)', part)
-                    for bp in bold_parts:
-                        if bp.startswith('**') and bp.endswith('**'):
-                            p.add_run(bp[2:-2]).bold = True
-                        elif bp:
-                            p.add_run(bp)
+            # Process regular paragraph with inline math and markdown
+            p = doc.add_paragraph()
+            self.process_text_runs(p, line, transform)
             
             i += 1
 
