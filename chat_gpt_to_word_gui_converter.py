@@ -39,20 +39,34 @@ check_and_install_packages()
 XSLT_PATH = r"C:\Program Files\Microsoft Office\root\Office16\MML2OMML.XSL"
 
 def load_config():
-    """Load last used URL from config file"""
+    """Load config from file"""
+    default_config = {
+        "last_url": "https://chatgpt.com/share/",
+        "default_output_dir": ""
+    }
     try:
         if os.path.exists(CONFIG_FILE):
             with open(CONFIG_FILE, 'r') as f:
-                return json.load(f)
+                config = json.load(f)
+                # Ensure all default keys exist
+                for k, v in default_config.items():
+                    if k not in config:
+                        config[k] = v
+                return config
     except:
         pass
-    return {"last_url": "https://chatgpt.com/share/"}
+    return default_config
 
-def save_config(url):
-    """Save last used URL to config file"""
+def save_config(url=None, output_dir=None):
+    """Save config to file"""
+    config = load_config()
+    if url is not None:
+        config["last_url"] = url
+    if output_dir is not None:
+        config["default_output_dir"] = output_dir
     try:
         with open(CONFIG_FILE, 'w') as f:
-            json.dump({"last_url": url}, f)
+            json.dump(config, f, indent=4)
     except:
         pass
 
@@ -85,8 +99,19 @@ class ChatGPTConverterGUI:
         self.url_entry = ttk.Entry(main_frame, textvariable=self.url_var, width=70)
         self.url_entry.pack(fill=tk.X, pady=(5, 15))
 
+        # Default Output Directory
+        ttk.Label(main_frame, text="Default Output Directory:").pack(anchor=tk.W)
+        dir_frame = ttk.Frame(main_frame)
+        dir_frame.pack(fill=tk.X, pady=(5, 15))
+        
+        self.dir_var = tk.StringVar(value=self.config.get("default_output_dir", ""))
+        self.dir_entry = ttk.Entry(dir_frame, textvariable=self.dir_var)
+        self.dir_entry.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        
+        ttk.Button(dir_frame, text="Browse...", command=self.browse_directory).pack(side=tk.RIGHT, padx=(10, 0))
+
         # Output File
-        ttk.Label(main_frame, text="Output FileName:").pack(anchor=tk.W)
+        ttk.Label(main_frame, text="Output FileName (or full path):").pack(anchor=tk.W)
         file_frame = ttk.Frame(main_frame)
         file_frame.pack(fill=tk.X, pady=(5, 15))
         
@@ -132,20 +157,41 @@ class ChatGPTConverterGUI:
         self.log_text.config(state=tk.DISABLED)
         self.root.update_idletasks()
 
+    def browse_directory(self):
+        directory = filedialog.askdirectory()
+        if directory:
+            self.dir_var.set(directory)
+            save_config(output_dir=directory)
+
     def browse_file(self):
-        filename = filedialog.asksaveasfilename(defaultextension=".docx", filetypes=[("Word Documents", "*.docx")])
+        # If default dir is set, start there
+        initial_dir = self.dir_var.get()
+        filename = filedialog.asksaveasfilename(
+            initialdir=initial_dir if initial_dir and os.path.exists(initial_dir) else None,
+            defaultextension=".docx", 
+            filetypes=[("Word Documents", "*.docx")]
+        )
         if filename:
             self.file_var.set(filename)
 
     def start_conversion(self):
         url = self.url_var.get().strip()
         out = self.file_var.get().strip()
+        default_dir = self.dir_var.get().strip()
+
         if not url:
             messagebox.showerror("Error", "Please enter a valid ChatGPT link.")
             return
         
-        # Save URL to config
-        save_config(url)
+        # Save config
+        save_config(url=url, output_dir=default_dir)
+        
+        # Determine final output path
+        # If 'out' is just a filename (no directory) and 'default_dir' exists
+        if not os.path.isabs(out) and default_dir:
+            # Check if 'out' contains any path separators
+            if os.path.dirname(out) == "":
+                out = os.path.join(default_dir, out)
         
         # Get unique filename if file already exists
         out = self.converter.get_unique_filename(out)

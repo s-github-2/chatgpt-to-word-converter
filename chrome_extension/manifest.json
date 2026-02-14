@@ -1,0 +1,21 @@
+{
+    "name": "ChatGPT to Word Converter",
+    "version": "1.0",
+    "manifest_version": 3,
+    "description": "Converts the current ChatGPT shared link to a Word document.",
+    "permissions": [
+        "contextMenus",
+        "nativeMessaging",
+        "activeTab",
+        "scripting"
+    ],
+    "background": {
+        "service_worker": "background.js"
+    },
+    "action": {
+        "default_title": "Convert to Word"
+    },
+    "icons": {
+        "48": "icon.png"
+    }
+}
