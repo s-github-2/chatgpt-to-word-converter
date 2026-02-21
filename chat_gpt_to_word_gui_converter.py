@@ -42,7 +42,8 @@ def load_config():
     """Load config from file"""
     default_config = {
         "last_url": "https://chatgpt.com/share/",
-        "default_output_dir": ""
+        "default_output_dir": "",
+        "compact_mode": True
     }
     try:
         if os.path.exists(CONFIG_FILE):
@@ -57,13 +58,15 @@ def load_config():
         pass
     return default_config
 
-def save_config(url=None, output_dir=None):
+def save_config(url=None, output_dir=None, compact_mode=None):
     """Save config to file"""
     config = load_config()
     if url is not None:
         config["last_url"] = url
     if output_dir is not None:
         config["default_output_dir"] = output_dir
+    if compact_mode is not None:
+        config["compact_mode"] = bool(compact_mode)
     try:
         with open(CONFIG_FILE, 'w') as f:
             json.dump(config, f, indent=4)
@@ -121,6 +124,15 @@ class ChatGPTConverterGUI:
         
         ttk.Button(file_frame, text="Browse...", command=self.browse_file).pack(side=tk.RIGHT, padx=(10, 0))
 
+        # Compact Mode (default ON)
+        self.compact_mode_var = tk.BooleanVar(value=self.config.get("compact_mode", True))
+        ttk.Checkbutton(
+            main_frame,
+            text="Compact mode (reduced line spacing)",
+            variable=self.compact_mode_var,
+            command=self.on_compact_mode_change
+        ).pack(anchor=tk.W, pady=(0, 10))
+
         # Convert Button
         self.convert_btn = ttk.Button(main_frame, text="Convert to Word", command=self.start_conversion)
         self.convert_btn.pack(pady=10)
@@ -163,6 +175,9 @@ class ChatGPTConverterGUI:
             self.dir_var.set(directory)
             save_config(output_dir=directory)
 
+    def on_compact_mode_change(self):
+        save_config(compact_mode=self.compact_mode_var.get())
+
     def browse_file(self):
         # If default dir is set, start there
         initial_dir = self.dir_var.get()
@@ -178,13 +193,14 @@ class ChatGPTConverterGUI:
         url = self.url_var.get().strip()
         out = self.file_var.get().strip()
         default_dir = self.dir_var.get().strip()
+        compact_mode = self.compact_mode_var.get()
 
         if not url:
             messagebox.showerror("Error", "Please enter a valid ChatGPT link.")
             return
         
         # Save config
-        save_config(url=url, output_dir=default_dir)
+        save_config(url=url, output_dir=default_dir, compact_mode=compact_mode)
         
         # Determine final output path
         # If 'out' is just a filename (no directory) and 'default_dir' exists
@@ -197,13 +213,14 @@ class ChatGPTConverterGUI:
         out = self.converter.get_unique_filename(out)
         self.file_var.set(out)
         self.log(f"Output will be saved to: {out}")
+        self.log(f"Compact mode: {'ON' if compact_mode else 'OFF'}")
         
         self.convert_btn.config(state=tk.DISABLED)
-        threading.Thread(target=self.run_conversion_thread, args=(url, out), daemon=True).start()
+        threading.Thread(target=self.run_conversion_thread, args=(url, out, compact_mode), daemon=True).start()
 
-    def run_conversion_thread(self, url, out_file):
+    def run_conversion_thread(self, url, out_file, compact_mode):
         try:
-            success, message = self.converter.convert(url, out_file)
+            success, message = self.converter.convert(url, out_file, compact_mode=compact_mode)
             if success:
                 messagebox.showinfo("Success", message)
             else:

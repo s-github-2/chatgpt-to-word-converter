@@ -8,6 +8,7 @@ from docx import Document
 from lxml import etree
 import latex2mathml.converter
 from docx.oxml import parse_xml
+from docx.enum.text import WD_LINE_SPACING
 from pathlib import Path
 
 # Official Microsoft XSLT for MathML to OMML
@@ -507,13 +508,23 @@ class ChatGPTConverter:
             
             # Process regular paragraph with inline math and markdown
             p = doc.add_paragraph()
-            # Process regular paragraph with inline math and markdown
-            p = doc.add_paragraph()
             self.process_text_runs(p, line, transform)
             
             i += 1
 
-    def convert(self, url, out_file):
+    def apply_compact_spacing(self, doc):
+        """Apply compact paragraph spacing across common styles."""
+        style_names = ['Normal', 'List Paragraph']
+        for style_name in style_names:
+            try:
+                pf = doc.styles[style_name].paragraph_format
+                pf.space_before = 0
+                pf.space_after = 0
+                pf.line_spacing_rule = WD_LINE_SPACING.SINGLE
+            except Exception:
+                continue
+
+    def convert(self, url, out_file, compact_mode=True):
         try:
             self.log("Starting conversion...")
             # 1. Fetch Data
@@ -528,6 +539,8 @@ class ChatGPTConverter:
             # 3. Initialize Document
             doc = Document()
             doc.add_heading('ChatGPT Extract', 0)
+            if compact_mode:
+                self.apply_compact_spacing(doc)
             
             # 4. Load Transformation
             if not os.path.exists(XSLT_PATH):
