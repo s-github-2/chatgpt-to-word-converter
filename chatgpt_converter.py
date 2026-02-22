@@ -8,7 +8,7 @@ from docx import Document
 from lxml import etree
 import latex2mathml.converter
 from docx.oxml import parse_xml
-from docx.enum.text import WD_LINE_SPACING
+from docx.enum.text import WD_LINE_SPACING, WD_ALIGN_PARAGRAPH
 from pathlib import Path
 
 # Official Microsoft XSLT for MathML to OMML
@@ -239,12 +239,59 @@ class ChatGPTConverter:
             new_elem.append(new_child)
         return new_elem
 
+    def append_math_run(self, paragraph, latex_source, transform, context="Math"):
+        """Append a LaTeX expression as OMML into an existing paragraph."""
+        if not transform:
+            return False
+
+        try:
+            clean = self.preprocess_latex_math(latex_source.strip())
+
+            mathml_str = latex2mathml.converter.convert(clean)
+            mathml_str = self.fix_mathml_for_office(mathml_str)
+
+            mml_tree = etree.fromstring(mathml_str.encode('utf-8'))
+            omml_result = transform(mml_tree)
+            omml_root = omml_result.getroot()
+
+            math_ns = 'http://schemas.openxmlformats.org/officeDocument/2006/math'
+            namespaced_omml = self.add_namespace(omml_root, math_ns)
+            omml_str = etree.tostring(namespaced_omml, encoding='unicode')
+
+            omml_element = parse_xml(omml_str)
+            run = paragraph.add_run()
+            run._r.append(omml_element)
+            return True
+        except Exception as e:
+            self.log(f"{context} error: {type(e).__name__}: {str(e)}")
+            return False
+
+    def normalize_message_math_delimiters(self, content):
+        """Normalize malformed/mismatched math delimiters produced in model output."""
+        normalized = content.replace('\r\n', '\n')
+
+        # Common malformed block: starts with \( and ends with \]
+        normalized = re.sub(r'\\\(([\s\S]*?)\\\]', r'\\[\1\\]', normalized)
+
+        # Less common inverse mismatch: starts with \[ and ends with \)
+        normalized = re.sub(r'\\\[([\s\S]*?)\\\)', r'\\[\1\\]', normalized)
+
+        # If \( ... \) spans multiple lines, treat it as display math for line-wise parsing
+        def multiline_inline_to_display(match):
+            inner = match.group(1)
+            if '\n' in inner:
+                return f"\\[{inner}\\]"
+            return match.group(0)
+
+        normalized = re.sub(r'\\\(([\s\S]*?)\\\)', multiline_inline_to_display, normalized)
+        return normalized
+
     def process_text_runs(self, paragraph, text, transform):
         """
         Processes text, handling inline math (delimiters an heuristics) and markdown bold.
         Appends runs to the provided paragraph.
         """
-        parts = re.split(r'(\$\$.*?\$\$|\$.*?\$|\\\(.*?\\\))', text, flags=re.DOTALL)
+        parts = re.split(r'(\$\$.*?\$\$|\$.*?\$|\\\[.*?\\\]|\\\(.*?\\\))', text, flags=re.DOTALL)
         
         for part in parts:
             if not part: continue
@@ -259,6 +306,9 @@ class ChatGPTConverter:
                 clean = part[1:-1]
                 is_math = True
             elif part.startswith('\\(') and part.endswith('\\)'):
+                clean = part[2:-2]
+                is_math = True
+            elif part.startswith('\\[') and part.endswith('\\]'):
                 clean = part[2:-2]
                 is_math = True
             
@@ -290,47 +340,9 @@ class ChatGPTConverter:
 
             if is_math and transform:
                 try:
-                    # Preprocess LaTeX
-                    clean = self.preprocess_latex_math(clean.strip())
-                    
                     self.log(f"Inline math - Processing: {clean[:80]}")
-                    
-                    # LaTeX -> MathML
-                    try:
-                        mathml_str = latex2mathml.converter.convert(clean)
-                        # Fix for Office
-                        mathml_str = self.fix_mathml_for_office(mathml_str)
-                    except Exception as e:
-                        self.log(f"Inline math - LaTeX->MathML failed: {type(e).__name__}: {e}")
-                        self.log(f"Inline math - Problematic LaTeX: {clean}")
-                        raise
-                    
-                    # Parse MathML
-                    try:
-                        mml_tree = etree.fromstring(mathml_str.encode('utf-8'))
-                    except Exception as e:
-                        # self.log(f"Inline math - MathML parsing failed: {e}")
-                        raise
-                    
-                    # MathML -> OMML transformation
-                    try:
-                        omml_result = transform(mml_tree)
-                        omml_root = omml_result.getroot()
-                    except Exception as e:
-                        # self.log(f"Inline math - MathML->OMML transformation failed: {e}")
-                        raise
-                    
-                    # Add namespace
-                    math_ns = 'http://schemas.openxmlformats.org/officeDocument/2006/math'
-                    namespaced_omml = self.add_namespace(omml_root, math_ns)
-                    omml_str = etree.tostring(namespaced_omml, encoding='unicode')
-                    
-                    omml_element = parse_xml(omml_str)
-                    
-                    # Create a proper run for the math element
-                    run = paragraph.add_run()
-                    run._r.append(omml_element)
-                    
+                    if not self.append_math_run(paragraph, clean, transform, context="Inline math"):
+                        paragraph.add_run(clean)
                 except Exception as e:
                     # Quietly fall back to text for heuristic matches to avoid log spam
                     # self.log(f"Inline math error: {type(e).__name__}: {str(e)}")
@@ -344,10 +356,104 @@ class ChatGPTConverter:
                     elif bp:
                         paragraph.add_run(bp)
 
+    def is_markdown_table_separator(self, line):
+        """Return True if line is a markdown table separator like |---|:---:|---:|."""
+        if '|' not in line:
+            return False
+        parts = self.split_markdown_table_row(line)
+        if len(parts) < 2:
+            return False
+        for part in parts:
+            token = part.strip()
+            if not re.match(r'^:?-{3,}:?$', token):
+                return False
+        return True
+
+    def split_markdown_table_row(self, line):
+        """Split a markdown table row into stripped cells, respecting escaped pipes and inline code."""
+        row = line.rstrip('\n').strip()
+        if row.startswith('|'):
+            row = row[1:]
+        if row.endswith('|'):
+            row = row[:-1]
+
+        cells = []
+        current = []
+        in_code = False
+        i = 0
+        while i < len(row):
+            ch = row[i]
+
+            if ch == '`':
+                in_code = not in_code
+                current.append(ch)
+                i += 1
+                continue
+
+            if ch == '\\' and i + 1 < len(row):
+                nxt = row[i + 1]
+                if nxt == '|':
+                    current.append('|')
+                    i += 2
+                    continue
+                current.append(ch)
+                current.append(nxt)
+                i += 2
+                continue
+
+            if ch == '|' and not in_code:
+                cells.append(''.join(current).strip())
+                current = []
+                i += 1
+                continue
+
+            current.append(ch)
+            i += 1
+
+        cells.append(''.join(current).strip())
+        return cells
+
+    def parse_markdown_table_alignments(self, separator_line, col_count):
+        """Parse markdown alignment row and return per-column paragraph alignments."""
+        tokens = self.split_markdown_table_row(separator_line)
+        alignments = []
+        for idx in range(col_count):
+            token = tokens[idx].strip() if idx < len(tokens) else '---'
+            if re.match(r'^:-{3,}:$', token):
+                alignments.append(WD_ALIGN_PARAGRAPH.CENTER)
+            elif re.match(r'^:-{3,}$', token):
+                alignments.append(WD_ALIGN_PARAGRAPH.LEFT)
+            elif re.match(r'^-{3,}:$', token):
+                alignments.append(WD_ALIGN_PARAGRAPH.RIGHT)
+            else:
+                alignments.append(None)
+        return alignments
+
+    def render_markdown_table(self, doc, rows, transform, alignments=None):
+        """Render markdown table rows into a real Word table."""
+        if not rows:
+            return
+
+        col_count = max(len(r) for r in rows)
+        table = doc.add_table(rows=len(rows), cols=col_count)
+        table.style = 'Table Grid'
+
+        for r_idx, row in enumerate(rows):
+            for c_idx in range(col_count):
+                value = row[c_idx] if c_idx < len(row) else ''
+                paragraph = table.cell(r_idx, c_idx).paragraphs[0]
+                paragraph.text = ''
+                self.process_text_runs(paragraph, value, transform)
+                if alignments and c_idx < len(alignments) and alignments[c_idx] is not None:
+                    paragraph.alignment = alignments[c_idx]
+                if r_idx == 0:
+                    for run in paragraph.runs:
+                        run.bold = True
+
     def process_message(self, doc, message, transform):
         doc.add_paragraph(f"{message['role'].capitalize()}:").runs[0].bold = True
         
-        content = message['content']
+        content = self.normalize_message_math_delimiters(message['content'])
         lines = content.split('\n')
         i = 0
         
@@ -357,6 +463,36 @@ class ChatGPTConverter:
             if not line.strip():
                 i += 1
                 continue
+
+            # Check if this is a markdown table block
+            if i + 1 < len(lines) and '|' in line and self.is_markdown_table_separator(lines[i + 1]):
+                table_rows = [self.split_markdown_table_row(line)]
+                alignments = self.parse_markdown_table_alignments(lines[i + 1], len(table_rows[0]))
+                i += 2  # skip header and separator
+
+                while i < len(lines):
+                    row_line = lines[i]
+                    if not row_line.strip() or '|' not in row_line:
+                        break
+                    if self.is_markdown_table_separator(row_line):
+                        i += 1
+                        continue
+
+                    parsed = self.split_markdown_table_row(row_line)
+                    if len(parsed) < 2:
+                        break
+                    table_rows.append(parsed)
+                    i += 1
+
+                if len(table_rows) >= 2:
+                    col_count = max(len(r) for r in table_rows)
+                    for r in table_rows:
+                        if len(r) < col_count:
+                            r.extend([''] * (col_count - len(r)))
+                    if len(alignments) < col_count:
+                        alignments.extend([None] * (col_count - len(alignments)))
+                    self.render_markdown_table(doc, table_rows, transform, alignments=alignments)
+                    continue
             
             # Check if line is a header
             # Check if line is a header
@@ -372,57 +508,53 @@ class ChatGPTConverter:
                 i += 1
                 continue
             
-            # Check if this line starts a display math block
-            if line.strip() == '\\[':
-                # Collect all lines until \]
+            # Check if this line starts or contains a display math block \[ ... \]
+            display_start = line.find('\\[')
+            if display_start != -1:
+                prefix = line[:display_start]
+                remainder = line[display_start + 2:]
+
                 math_lines = []
-                i += 1
-                while i < len(lines) and lines[i].strip() != '\\]':
-                    math_lines.append(lines[i])
-                    i += 1
-                
-                # Process the display math
-                if math_lines and transform:
-                    math_content = '\n'.join(math_lines)
+                suffix = ''
+                end_index = i
+                found_end = False
+
+                if '\\]' in remainder:
+                    before_end, suffix = remainder.split('\\]', 1)
+                    math_lines.append(before_end)
+                    found_end = True
+                else:
+                    math_lines.append(remainder)
+                    j = i + 1
+                    while j < len(lines):
+                        cur = lines[j]
+                        if '\\]' in cur:
+                            before_end, suffix = cur.split('\\]', 1)
+                            math_lines.append(before_end)
+                            found_end = True
+                            end_index = j
+                            break
+                        math_lines.append(cur)
+                        j += 1
+
+                if found_end:
                     p = doc.add_paragraph()
-                    try:
-                        # Preprocess LaTeX
-                        clean = self.preprocess_latex_math(math_content.strip())
-                        
-                        # LaTeX -> MathML
-                        try:
-                            mathml_str = latex2mathml.converter.convert(clean)
-                            # Fix for Office
-                            mathml_str = self.fix_mathml_for_office(mathml_str)
-                        except Exception as e:
-                            self.log(f"Display math - LaTeX->MathML failed: {e}")
-                            raise
-                        
-                        # Parse MathML
-                        mml_tree = etree.fromstring(mathml_str.encode('utf-8'))
-                        
-                        # MathML -> OMML transformation
-                        omml_result = transform(mml_tree)
-                        omml_root = omml_result.getroot()
-                        
-                        # Add namespace
-                        math_ns = 'http://schemas.openxmlformats.org/officeDocument/2006/math'
-                        namespaced_omml = self.add_namespace(omml_root, math_ns)
-                        omml_str = etree.tostring(namespaced_omml, encoding='unicode')
-                        
-                        omml_element = parse_xml(omml_str)
-                        
-                        # Create a proper run for the math element
-                        run = p.add_run()
-                        run._r.append(omml_element)
-                        self.log(f"Display math - Successfully added to document")
-                        
-                    except Exception as e:
-                        self.log(f"Display math error: {type(e).__name__}: {str(e)}")
-                        p.add_run(math_content)
-                
-                i += 1
-                continue
+
+                    if prefix:
+                        self.process_text_runs(p, prefix, transform)
+
+                    math_content = '\n'.join(math_lines).strip()
+                    if math_content:
+                        if self.append_math_run(p, math_content, transform, context="Display math"):
+                            self.log("Display math - Successfully added to document")
+                        else:
+                            p.add_run(math_content)
+
+                    if suffix:
+                        self.process_text_runs(p, suffix, transform)
+
+                    i = end_index + 1
+                    continue
             
             # Check if this line contains the start of a multi-line math block
             multiline_math_start = re.search(r'\\begin\{(bmatrix|pmatrix|vmatrix|matrix|array|cases|aligned)\}', line)
@@ -430,19 +562,22 @@ class ChatGPTConverter:
                 # Find the matching \end{...}
                 env_name = multiline_math_start.group(1)
                 math_lines = [line]
-                i += 1
-                
-                # Keep collecting lines until we find the closing tag
-                while i < len(lines):
-                    math_lines.append(lines[i])
-                    if f'\\end{{{env_name}}}' in lines[i]:
-                        break
+
+                # If closing tag is not on the same line, collect following lines
+                if f'\\end{{{env_name}}}' not in line:
                     i += 1
+                    while i < len(lines):
+                        math_lines.append(lines[i])
+                        if f'\\end{{{env_name}}}' in lines[i]:
+                            break
+                        i += 1
                 
                 complete_latex = '\n'.join(math_lines)
                 
                 # Check if there's text before the math
                 prefix = line[:multiline_math_start.start()]
+                prefix = re.sub(r'\\\(\s*\\displaystyle\s*', '', prefix)
+                prefix = prefix.replace('\\(', '').replace('\\)', '').replace('\\[', '').replace('\\]', '')
                 
                 p = doc.add_paragraph()
                 
