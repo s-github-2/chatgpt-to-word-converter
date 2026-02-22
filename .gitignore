@@ -1,1 +1,8 @@
 __pycache__/gui_converter.cpython-312.pyc
+__pycache__/chat_gpt_to_word_gui_converter.cpython-312.pyc
+chatgpt_converter_config.json
+*.docx
+~$atgpt_export_3_1.docx
+__pycache__/*.pyc
+__pycache__/chatgpt_converter.cpython-313.pyc
+chatgpt_converter_config.json

@@ -1,0 +1,9 @@
+{
+    "name": "com.sjsha.chatgpt_converter",
+    "description": "ChatGPT Converter Host",
+    "path": "chatgpt_converter_host.bat",
+    "type": "stdio",
+    "allowed_origins": [
+        "chrome-extension://<EXTENSION_ID>/"
+    ]
+}
